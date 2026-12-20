@@ -10,6 +10,26 @@ import { MapsActionRequired, type MapsLead } from "./maps/types";
 
 export type CollectInput = { sessionId: string; termo: string; cidade: string; target: number; isCancelled: () => boolean };
 
+/**
+ * Centro da cidade (lat, lng), para o Google Maps buscar no município inteiro e não
+ * na última área vista pelo navegador persistente. Guardado em memória por cidade.
+ */
+const centros = new Map<string, { lat: number; lng: number } | null>();
+async function centroDaCidade(cidade: string): Promise<{ lat: number; lng: number } | null> {
+  const chave = cidade.trim().toLowerCase();
+  if (centros.has(chave)) return centros.get(chave) ?? null;
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=br&q=${encodeURIComponent(cidade)}`;
+    const r = await fetch(url, { headers: { "User-Agent": "garimpo-rastro/1.0", "Accept-Language": "pt-BR" }, signal: AbortSignal.timeout(8_000) });
+    const [hit] = (await r.json()) as { lat: string; lon: string }[];
+    const centro = hit ? { lat: Number(hit.lat), lng: Number(hit.lon) } : null;
+    centros.set(chave, centro);
+    return centro;
+  } catch {
+    return null; // sem centro, cai na busca comum
+  }
+}
+
 const NOT_FOUND = /O Google Maps não encontrou|não encontrou resultados|Google Maps can't find|No results found/i;
 const END_OF_LIST = /Você chegou ao fim da lista|You've reached the end of the list/i;
 
@@ -68,7 +88,10 @@ export async function collectPlaces(input: CollectInput): Promise<MapsLead[]> {
   log("navegador pronto");
   try {
     const query = `${input.termo} em ${input.cidade}`;
-    await page.goto(`https://www.google.com/maps/search/${encodeURIComponent(query)}?hl=pt-BR`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    const centro = await centroDaCidade(input.cidade);
+    const ancora = centro ? `/@${centro.lat},${centro.lng},12z` : "";
+    log(centro ? `centro de ${input.cidade} encontrado` : `sem centro para ${input.cidade}, busca comum`);
+    await page.goto(`https://www.google.com/maps/search/${encodeURIComponent(query)}${ancora}?hl=pt-BR`, { waitUntil: "domcontentloaded", timeout: 30_000 });
     await acceptNormalConsent(page);
     await checkBlocked(page);
     log(`busca aberta: ${page.url().slice(0, 120)}`);
